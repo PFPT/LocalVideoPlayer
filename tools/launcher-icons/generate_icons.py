@@ -163,6 +163,8 @@ def main() -> int:
     for png_name, mipmap_name, fg_name in ICONS:
         src_path = SRC / png_name
         prepared = strip_black_and_pad(Image.open(src_path))
+        if prepared.getchannel("A").getbbox() is None:
+            raise SystemExit(f"Empty icon after stripping black: {png_name}")
         mono_name = fg_name.replace("_foreground", "_monochrome")
         if mono_name == fg_name:
             mono_name = f"{fg_name}_monochrome"

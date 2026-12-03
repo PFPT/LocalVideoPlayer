@@ -175,6 +175,8 @@ class PlaybackSessionLogicTest {
             corner = FloatingCorner.BottomRight,
             fingerX = 330,
             fingerY = 200,
+            downX = 170,
+            downY = 110,
             ratio = 16f / 9f,
             minWidth = 160,
             screenWidth = 1000,
@@ -189,6 +191,8 @@ class PlaybackSessionLogicTest {
             corner = FloatingCorner.TopLeft,
             fingerX = 40,
             fingerY = 110,
+            downX = 200,
+            downY = 200,
             ratio = 16f / 9f,
             minWidth = 160,
             screenWidth = 1000,
@@ -243,6 +247,67 @@ class PlaybackSessionLogicTest {
         assertEquals(112, floatingMinWidthPx(screenShortSidePx = 400, density = 3f))
         assertEquals(120, floatingMinWidthPx(screenShortSidePx = 1000, density = 1f))
         assertEquals(302, floatingMinWidthPx(screenShortSidePx = 1080, density = 3f))
+    }
+
+    @Test
+    fun floatingResizeFollowsEitherAxisWithoutJumpingBack() {
+        val origin = FloatingFrame(10, 20, 160, 90)
+        val held = resizeFloatingFrame(
+            origin = origin,
+            corner = FloatingCorner.BottomRight,
+            fingerX = 170,
+            fingerY = 110,
+            downX = 170,
+            downY = 110,
+            ratio = 16f / 9f,
+            minWidth = 80,
+            screenWidth = 1000,
+            screenHeight = 1000,
+        )
+        assertEquals(origin.width, held.width)
+        assertEquals(origin.height, held.height)
+        val horizontal = resizeFloatingFrame(
+            origin = origin,
+            corner = FloatingCorner.BottomRight,
+            fingerX = 250,
+            fingerY = 110,
+            downX = 170,
+            downY = 110,
+            ratio = 16f / 9f,
+            minWidth = 80,
+            screenWidth = 1000,
+            screenHeight = 1000,
+        )
+        assertTrue(horizontal.width > origin.width)
+        assertTrue(horizontal.height > origin.height)
+        assertTrue(kotlin.math.abs(horizontal.width.toFloat() / horizontal.height - 16f / 9f) < 0.05f)
+        val alongWidth = resizeFloatingFrame(
+            origin = origin,
+            corner = FloatingCorner.BottomRight,
+            fingerX = 250,
+            fingerY = 154,
+            downX = 170,
+            downY = 110,
+            ratio = 16f / 9f,
+            minWidth = 80,
+            screenWidth = 1000,
+            screenHeight = 1000,
+        )
+        val alongHeight = resizeFloatingFrame(
+            origin = origin,
+            corner = FloatingCorner.BottomRight,
+            fingerX = 248,
+            fingerY = 156,
+            downX = 170,
+            downY = 110,
+            ratio = 16f / 9f,
+            minWidth = 80,
+            screenWidth = 1000,
+            screenHeight = 1000,
+        )
+        assertTrue(kotlin.math.abs(alongWidth.width - alongHeight.width) <= 2)
+        assertTrue(alongWidth.width > origin.width)
+        assertTrue(alongHeight.width > origin.width)
     }
 
     @Test

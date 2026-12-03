@@ -1,5 +1,6 @@
 package com.pfpt.localvideoplayer.player
 
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,12 +73,30 @@ fun resizeFloatingFrame(
     corner: FloatingCorner,
     fingerX: Int,
     fingerY: Int,
+    downX: Int,
+    downY: Int,
     ratio: Float,
     minWidth: Int,
     screenWidth: Int,
     screenHeight: Int,
 ): FloatingFrame {
     val safeRatio = if (ratio.isFinite() && ratio > 0f) ratio else 16f / 9f
+    val growX = when (corner) {
+        FloatingCorner.TopLeft, FloatingCorner.BottomLeft -> downX - fingerX
+        FloatingCorner.TopRight, FloatingCorner.BottomRight -> fingerX - downX
+    }
+    val growY = when (corner) {
+        FloatingCorner.TopLeft, FloatingCorner.TopRight -> downY - fingerY
+        FloatingCorner.BottomLeft, FloatingCorner.BottomRight -> fingerY - downY
+    }
+    val baseWidth = origin.width.coerceAtLeast(1)
+    val baseHeight = origin.height.coerceAtLeast(1)
+    val diagonal = baseWidth.toFloat() * baseWidth + baseHeight.toFloat() * baseHeight
+    val projected = growX * baseWidth + growY * baseHeight
+    val minW = minWidth.coerceAtMost(screenWidth.coerceAtLeast(1)).coerceAtLeast(1)
+    var scale = 1f + projected / diagonal
+    val minScale = minW.toFloat() / baseWidth
+    if (scale < minScale) scale = minScale
     val fixedX = when (corner) {
         FloatingCorner.TopLeft, FloatingCorner.BottomLeft -> origin.x + origin.width
         FloatingCorner.TopRight, FloatingCorner.BottomRight -> origin.x
@@ -85,22 +104,6 @@ fun resizeFloatingFrame(
     val fixedY = when (corner) {
         FloatingCorner.TopLeft, FloatingCorner.TopRight -> origin.y + origin.height
         FloatingCorner.BottomLeft, FloatingCorner.BottomRight -> origin.y
-    }
-    val rawWidth = kotlin.math.abs(fingerX - fixedX).coerceAtLeast(1)
-    val rawHeight = kotlin.math.abs(fingerY - fixedY).coerceAtLeast(1)
-    var width: Int
-    var height: Int
-    if (rawWidth / rawHeight.toFloat() > safeRatio) {
-        height = rawHeight
-        width = (height * safeRatio).toInt().coerceAtLeast(1)
-    } else {
-        width = rawWidth
-        height = (width / safeRatio).toInt().coerceAtLeast(1)
-    }
-    val minW = minWidth.coerceAtMost(screenWidth.coerceAtLeast(1)).coerceAtLeast(1)
-    if (width < minW) {
-        width = minW
-        height = (width / safeRatio).toInt().coerceAtLeast(1)
     }
     val maxWidth = when (corner) {
         FloatingCorner.TopLeft, FloatingCorner.BottomLeft -> fixedX
@@ -110,10 +113,12 @@ fun resizeFloatingFrame(
         FloatingCorner.TopLeft, FloatingCorner.TopRight -> fixedY
         FloatingCorner.BottomLeft, FloatingCorner.BottomRight -> screenHeight - fixedY
     }.coerceAtLeast(1)
+    var width = (baseWidth * scale).roundToInt().coerceAtLeast(1)
+    var height = (width / safeRatio).roundToInt().coerceAtLeast(1)
     if (width > maxWidth || height > maxHeight) {
-        val scale = minOf(maxWidth.toFloat() / width, maxHeight.toFloat() / height)
-        width = (width * scale).toInt().coerceAtLeast(1)
-        height = (height * scale).toInt().coerceAtLeast(1)
+        val bound = minOf(maxWidth.toFloat() / width, maxHeight.toFloat() / height)
+        width = (baseWidth * scale * bound).roundToInt().coerceAtLeast(1)
+        height = (width / safeRatio).roundToInt().coerceAtLeast(1)
     }
     val x = when (corner) {
         FloatingCorner.TopLeft, FloatingCorner.BottomLeft -> fixedX - width

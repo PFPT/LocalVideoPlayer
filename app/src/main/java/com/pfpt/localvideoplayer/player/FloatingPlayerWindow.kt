@@ -5,11 +5,7 @@ import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.PorterDuff
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -23,24 +19,41 @@ import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.ImageButton
-import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.annotation.OptIn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.pfpt.localvideoplayer.MainActivity
 import com.pfpt.localvideoplayer.R
+import com.pfpt.localvideoplayer.ui.components.FloatingActionControls
+import com.pfpt.localvideoplayer.ui.components.FloatingTransportControls
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
 object FloatingPlayerWindow {
     private const val CONTROLS_HIDE_MS = 3_000L
-    private const val CORNER_DP = 28
-    private const val CORNER_MARK_DP = 16
+    private const val CORNER_DP = 48
 
     private var root: FrameLayout? = null
+    private var contentView: FrameLayout? = null
     private var playerView: PlayerView? = null
     private var windowManager: WindowManager? = null
     private var playbackListener: Player.Listener? = null
@@ -54,11 +67,11 @@ object FloatingPlayerWindow {
     private var callbacksRegistered = false
     private var transport: View? = null
     private var topActions: View? = null
-    private var cornerMarks: List<View> = emptyList()
+    private var overlayOwner: OverlayComposeOwner? = null
     private var awaitingOverlayPermission = false
-    private var previousButton: ImageButton? = null
-    private var playButton: ImageButton? = null
-    private var nextButton: ImageButton? = null
+    private var playing by mutableStateOf(false)
+    private var hasPrevious by mutableStateOf(false)
+    private var hasNext by mutableStateOf(false)
     private var controlsVisible = false
     private var pendingTap: Runnable? = null
     private val hideControls = Runnable { setControlsVisible(false) }
@@ -135,16 +148,18 @@ object FloatingPlayerWindow {
             screenHeight,
         )
         val frame = FrameLayout(app)
+        frame.clipChildren = false
+        val content = FrameLayout(app)
         val background = GradientDrawable().apply {
             setColor(android.graphics.Color.BLACK)
             cornerRadius = dp(app, 12).toFloat()
         }
-        frame.background = background
-        frame.outlineProvider = ViewOutlineProvider.BACKGROUND
-        frame.clipToOutline = true
-        val surface = LayoutInflater.from(app).inflate(R.layout.floating_player_view, frame, false) as PlayerView
+        content.background = background
+        content.outlineProvider = ViewOutlineProvider.BACKGROUND
+        content.clipToOutline = true
+        val surface = LayoutInflater.from(app).inflate(R.layout.floating_player_view, content, false) as PlayerView
         surface.player = player
-        frame.addView(
+        content.addView(
             surface,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -152,7 +167,7 @@ object FloatingPlayerWindow {
             ),
         )
         val drag = View(app)
-        frame.addView(
+        content.addView(
             drag,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -160,102 +175,64 @@ object FloatingPlayerWindow {
             ),
         )
         val cornerSize = dp(app, CORNER_DP)
-        val markSize = dp(app, CORNER_MARK_DP)
         val handles = FloatingCorner.entries.associateWith { corner ->
             View(app).also { handle ->
-                frame.addView(
+                content.addView(
                     handle,
                     FrameLayout.LayoutParams(cornerSize, cornerSize, Gravity.TOP or Gravity.LEFT),
                 )
-                handle.setOnTouchListener(cornerTouch(frame, manager, app, corner))
+                handle.setOnTouchListener(cornerTouch(frame, content, manager, app, corner))
             }
         }
-        val marks = FloatingCorner.entries.associateWith { corner ->
-            CornerMarkView(app, corner).also { mark ->
-                mark.visibility = View.INVISIBLE
-                frame.addView(
-                    mark,
-                    FrameLayout.LayoutParams(markSize, markSize, Gravity.TOP or Gravity.LEFT),
-                )
-            }
-        }
-        cornerMarks = marks.values.toList()
-        frame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            val widthPx = frame.width
-            val heightPx = frame.height
+        content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val widthPx = content.width
+            val heightPx = content.height
             handles.forEach { (corner, handle) ->
                 val placed = floatingCornerHandle(widthPx, heightPx, cornerSize, corner)
                 handle.x = placed.x.toFloat()
                 handle.y = placed.y.toFloat()
             }
-            marks.forEach { (corner, mark) ->
-                val placed = floatingCornerHandle(widthPx, heightPx, markSize, corner)
-                mark.x = placed.x.toFloat()
-                mark.y = placed.y.toFloat()
-            }
         }
-        val previous = iconButton(app)
-        val play = iconButton(app)
-        val next = iconButton(app)
-        val close = iconButton(app)
-        previous.setImageResource(android.R.drawable.ic_media_previous)
-        previous.contentDescription = app.getString(R.string.previous)
-        next.setImageResource(android.R.drawable.ic_media_next)
-        next.contentDescription = app.getString(R.string.next)
-        close.setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
-        close.contentDescription = app.getString(R.string.floating_close)
-        previous.setOnClickListener {
-            if (!previous.isEnabled) return@setOnClickListener
-            PlayerSession.skipBy(-1)
-            syncTransport(app)
-            scheduleHide(frame)
-        }
-        next.setOnClickListener {
-            if (!next.isEnabled) return@setOnClickListener
-            PlayerSession.skipBy(1)
-            syncTransport(app)
-            scheduleHide(frame)
-        }
-        play.setOnClickListener {
-            PlayerSession.togglePlayPause()
-            syncTransport(app)
-            scheduleHide(frame)
-        }
-        close.setOnClickListener {
-            dismiss(pause = true)
-        }
-        val open = iconButton(app)
-        open.setImageResource(R.drawable.ic_floating_return)
-        open.contentDescription = app.getString(R.string.floating_return)
-        open.setOnClickListener { openApp(app) }
         val listener = object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                syncTransport(app)
+                syncTransport()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                syncTransport(app)
+                syncTransport()
             }
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                syncTransport(app)
+                syncTransport()
             }
         }
         player.addListener(listener)
-        val buttonSize = dp(app, 36)
-        val bar = LinearLayout(app).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            val pad = dp(app, 4)
-            setPadding(pad, pad, pad, pad)
-            visibility = View.GONE
+        val owner = ensureOverlayOwner()
+        val bar = floatingCompose(app, owner) {
+            FloatingTransportControls(
+                playing = playing,
+                hasPrevious = hasPrevious,
+                hasNext = hasNext,
+                onPrevious = {
+                    if (!hasPrevious) return@FloatingTransportControls
+                    PlayerSession.skipBy(-1)
+                    syncTransport()
+                    scheduleHide(frame)
+                },
+                onPlayPause = {
+                    PlayerSession.togglePlayPause()
+                    syncTransport()
+                    scheduleHide(frame)
+                },
+                onNext = {
+                    if (!hasNext) return@FloatingTransportControls
+                    PlayerSession.skipBy(1)
+                    syncTransport()
+                    scheduleHide(frame)
+                },
+            )
         }
-        listOf(previous, play, next).forEachIndexed { index, button ->
-            val params = LinearLayout.LayoutParams(buttonSize, buttonSize)
-            if (index > 0) params.marginStart = dp(app, 8)
-            bar.addView(button, params)
-        }
-        frame.addView(
+        content.addView(
             bar,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -263,17 +240,13 @@ object FloatingPlayerWindow {
                 Gravity.CENTER,
             ),
         )
-        val actions = LinearLayout(app).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            visibility = View.GONE
+        val actions = floatingCompose(app, owner) {
+            FloatingActionControls(
+                onOpen = { openApp(app) },
+                onClose = { dismiss(pause = true) },
+            )
         }
-        val actionGap = LinearLayout.LayoutParams(buttonSize, buttonSize)
-        actions.addView(open, actionGap)
-        val closeGap = LinearLayout.LayoutParams(buttonSize, buttonSize)
-        closeGap.marginStart = dp(app, 8)
-        actions.addView(close, closeGap)
-        frame.addView(
+        content.addView(
             actions,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -284,6 +257,13 @@ object FloatingPlayerWindow {
                 topMargin = inset
                 marginEnd = inset
             },
+        )
+        frame.addView(
+            content,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
         )
         val params = WindowManager.LayoutParams(
             placed.width,
@@ -362,29 +342,32 @@ object FloatingPlayerWindow {
                 }
             }
         })
+        frame.setViewTreeLifecycleOwner(owner)
+        frame.setViewTreeSavedStateRegistryOwner(owner)
+        frame.setViewTreeViewModelStoreOwner(owner)
         try {
             manager.addView(frame, params)
         } catch (error: SecurityException) {
             player.removeListener(listener)
             surface.player = null
+            releaseOverlayOwner()
             return false
         } catch (error: WindowManager.BadTokenException) {
             player.removeListener(listener)
             surface.player = null
+            releaseOverlayOwner()
             return false
         }
         root = frame
+        contentView = content
         playerView = surface
         windowManager = manager
         playbackListener = listener
         boundPlayer = player
         transport = bar
         topActions = actions
-        previousButton = previous
-        playButton = play
-        nextButton = next
         controlsVisible = false
-        syncTransport(app)
+        syncTransport()
         rememberFrame(params)
         if (!callbacksRegistered) {
             app.registerComponentCallbacks(callbacks)
@@ -398,6 +381,7 @@ object FloatingPlayerWindow {
         val manager = windowManager
         frame?.removeCallbacks(hideControls)
         cancelPendingTap(frame)
+        settleContent()
         if (frame != null && manager != null) {
             val layout = frame.layoutParams as? WindowManager.LayoutParams
             if (layout != null) rememberFrame(layout)
@@ -416,21 +400,23 @@ object FloatingPlayerWindow {
             callbacksRegistered = false
         }
         root = null
+        contentView = null
         playerView = null
         windowManager = null
         playbackListener = null
         boundPlayer = null
         transport = null
         topActions = null
-        cornerMarks = emptyList()
-        previousButton = null
-        playButton = null
-        nextButton = null
+        releaseOverlayOwner()
         controlsVisible = false
+        playing = false
+        hasPrevious = false
+        hasNext = false
         FloatingPlayback.setShowing(false)
     }
 
     private fun relayout() {
+        settleContent()
         val frame = root ?: return
         val manager = windowManager ?: return
         val layout = frame.layoutParams as? WindowManager.LayoutParams ?: return
@@ -450,29 +436,49 @@ object FloatingPlayerWindow {
 
     private fun cornerTouch(
         frame: FrameLayout,
+        content: FrameLayout,
         manager: WindowManager,
         context: Context,
         corner: FloatingCorner,
     ): View.OnTouchListener {
         return object : View.OnTouchListener {
             private var origin = FloatingFrame(0, 0, 1, 1)
+            private var downX = 0
+            private var downY = 0
+            private var ratio = 16f / 9f
+            private var tracking = false
 
             override fun onTouch(view: View, event: MotionEvent): Boolean {
                 val layout = frame.layoutParams as WindowManager.LayoutParams
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         origin = FloatingFrame(layout.x, layout.y, layout.width, layout.height)
-                        setCornerMarksVisible(true)
+                        downX = event.rawX.toInt()
+                        downY = event.rawY.toInt()
+                        ratio = windowRatio(layout)
+                        tracking = true
+                        setControlsVisible(false)
+                        val (screenWidth, screenHeight) = screenSize(manager)
+                        val expanded = expandedFrame(origin, corner, screenWidth, screenHeight)
+                        layout.x = expanded.x
+                        layout.y = expanded.y
+                        layout.width = expanded.width
+                        layout.height = expanded.height
+                        stickContent(content, origin, expanded, corner)
+                        manager.updateViewLayout(frame, layout)
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
+                        if (!tracking) return true
                         val (screenWidth, screenHeight) = screenSize(manager)
                         val resized = resizeFloatingFrame(
                             origin = origin,
                             corner = corner,
                             fingerX = event.rawX.toInt(),
                             fingerY = event.rawY.toInt(),
-                            ratio = windowRatio(layout),
+                            downX = downX,
+                            downY = downY,
+                            ratio = ratio,
                             minWidth = floatingMinWidthPx(
                                 minOf(screenWidth, screenHeight),
                                 context.resources.displayMetrics.density,
@@ -480,22 +486,122 @@ object FloatingPlayerWindow {
                             screenWidth = screenWidth,
                             screenHeight = screenHeight,
                         )
-                        layout.x = resized.x
-                        layout.y = resized.y
-                        layout.width = resized.width
-                        layout.height = resized.height
-                        manager.updateViewLayout(frame, layout)
-                        rememberFrame(layout)
+                        val scale = resized.width.toFloat() / origin.width.coerceAtLeast(1)
+                        content.scaleX = scale
+                        content.scaleY = scale
                         return true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        setCornerMarksVisible(false)
+                        tracking = false
+                        settleContent()
                         return true
                     }
                     else -> return false
                 }
             }
         }
+    }
+
+    private fun expandedFrame(
+        origin: FloatingFrame,
+        corner: FloatingCorner,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): FloatingFrame {
+        return when (corner) {
+            FloatingCorner.BottomRight -> FloatingFrame(
+                origin.x,
+                origin.y,
+                (screenWidth - origin.x).coerceAtLeast(origin.width),
+                (screenHeight - origin.y).coerceAtLeast(origin.height),
+            )
+            FloatingCorner.TopLeft -> FloatingFrame(
+                0,
+                0,
+                (origin.x + origin.width).coerceAtLeast(origin.width),
+                (origin.y + origin.height).coerceAtLeast(origin.height),
+            )
+            FloatingCorner.TopRight -> FloatingFrame(
+                origin.x,
+                0,
+                (screenWidth - origin.x).coerceAtLeast(origin.width),
+                (origin.y + origin.height).coerceAtLeast(origin.height),
+            )
+            FloatingCorner.BottomLeft -> FloatingFrame(
+                0,
+                origin.y,
+                (origin.x + origin.width).coerceAtLeast(origin.width),
+                (screenHeight - origin.y).coerceAtLeast(origin.height),
+            )
+        }
+    }
+
+    private fun stickContent(
+        content: FrameLayout,
+        origin: FloatingFrame,
+        expanded: FloatingFrame,
+        corner: FloatingCorner,
+    ) {
+        val params = content.layoutParams as FrameLayout.LayoutParams
+        params.width = origin.width
+        params.height = origin.height
+        params.gravity = Gravity.TOP or Gravity.LEFT
+        params.leftMargin = when (corner) {
+            FloatingCorner.TopLeft, FloatingCorner.BottomLeft -> expanded.width - origin.width
+            FloatingCorner.TopRight, FloatingCorner.BottomRight -> 0
+        }
+        params.topMargin = when (corner) {
+            FloatingCorner.TopLeft, FloatingCorner.TopRight -> expanded.height - origin.height
+            FloatingCorner.BottomLeft, FloatingCorner.BottomRight -> 0
+        }
+        content.pivotX = when (corner) {
+            FloatingCorner.TopLeft, FloatingCorner.BottomLeft -> origin.width.toFloat()
+            FloatingCorner.TopRight, FloatingCorner.BottomRight -> 0f
+        }
+        content.pivotY = when (corner) {
+            FloatingCorner.TopLeft, FloatingCorner.TopRight -> origin.height.toFloat()
+            FloatingCorner.BottomLeft, FloatingCorner.BottomRight -> 0f
+        }
+        content.scaleX = 1f
+        content.scaleY = 1f
+        content.layoutParams = params
+    }
+
+    private fun settleContent() {
+        val frame = root ?: return
+        val content = contentView ?: return
+        val manager = windowManager ?: return
+        val layout = frame.layoutParams as? WindowManager.LayoutParams ?: return
+        val params = content.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (params.width == FrameLayout.LayoutParams.MATCH_PARENT) return
+        val originWidth = params.width
+        val originHeight = params.height
+        val scale = content.scaleX
+        val left = layout.x + params.leftMargin + content.pivotX * (1f - scale)
+        val top = layout.y + params.topMargin + content.pivotY * (1f - scale)
+        val width = (originWidth * scale).roundToInt().coerceAtLeast(1)
+        val height = (originHeight * scale).roundToInt().coerceAtLeast(1)
+        params.width = FrameLayout.LayoutParams.MATCH_PARENT
+        params.height = FrameLayout.LayoutParams.MATCH_PARENT
+        params.leftMargin = 0
+        params.topMargin = 0
+        content.scaleX = 1f
+        content.scaleY = 1f
+        content.translationX = 0f
+        content.translationY = 0f
+        content.layoutParams = params
+        val (screenWidth, screenHeight) = screenSize(manager)
+        val fitted = fitFloatingFrame(
+            FloatingFrame(left.roundToInt(), top.roundToInt(), width, height),
+            screenWidth,
+            screenHeight,
+        )
+        layout.x = fitted.x
+        layout.y = fitted.y
+        layout.width = fitted.width
+        layout.height = fitted.height
+        manager.updateViewLayout(frame, layout)
+        rememberFrame(layout)
     }
 
     private fun windowRatio(layout: WindowManager.LayoutParams): Float {
@@ -528,21 +634,12 @@ object FloatingPlayerWindow {
         pendingTap = null
     }
 
-    private fun syncTransport(context: Context) {
-        val play = playButton
-        if (play != null) syncPlayButton(play, context)
+    private fun syncTransport() {
         val player = PlayerSession.current()
         val index = player?.currentMediaItemIndex ?: 0
-        val hasPrevious = player != null && index > 0
-        val hasNext = player?.hasNextMediaItem() == true
-        previousButton?.let { button ->
-            button.isEnabled = hasPrevious
-            button.alpha = if (hasPrevious) 1f else 0.35f
-        }
-        nextButton?.let { button ->
-            button.isEnabled = hasNext
-            button.alpha = if (hasNext) 1f else 0.35f
-        }
+        playing = player != null && showsPauseIcon(player.playWhenReady, player.playbackState)
+        hasPrevious = player != null && index > 0
+        hasNext = player?.hasNextMediaItem() == true
     }
 
     private fun rememberFrame(layout: WindowManager.LayoutParams) {
@@ -560,64 +657,30 @@ object FloatingPlayerWindow {
         context.startActivity(intent)
     }
 
-    private fun syncPlayButton(button: ImageButton, context: Context) {
-        val player = PlayerSession.current()
-        val playing = player != null && showsPauseIcon(player.playWhenReady, player.playbackState)
-        button.setImageResource(
-            if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-        )
-        button.contentDescription = context.getString(
-            if (playing) R.string.pip_pause else R.string.pip_play,
-        )
-    }
-
-    private fun iconButton(context: Context): ImageButton {
-        return ImageButton(context).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0x88000000.toInt())
-            }
-            setColorFilter(android.graphics.Color.WHITE, PorterDuff.Mode.SRC_IN)
-            val pad = dp(context, 6)
-            setPadding(pad, pad, pad, pad)
-            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+    private fun ensureOverlayOwner(): OverlayComposeOwner {
+        overlayOwner?.let { return it }
+        return OverlayComposeOwner().also {
+            it.start()
+            overlayOwner = it
         }
     }
 
-    private fun setCornerMarksVisible(visible: Boolean) {
-        val visibility = if (visible) View.VISIBLE else View.INVISIBLE
-        cornerMarks.forEach { mark -> mark.visibility = visibility }
+    private fun releaseOverlayOwner() {
+        overlayOwner?.stop()
+        overlayOwner = null
     }
 
-    private class CornerMarkView(
+    private fun floatingCompose(
         context: Context,
-        private val corner: FloatingCorner,
-    ) : View(context) {
-        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.SQUARE
-            strokeWidth = 2f * resources.displayMetrics.density
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val inset = stroke.strokeWidth / 2f
-            val right = width - inset
-            val bottom = height - inset
-            val along = if (corner == FloatingCorner.TopLeft || corner == FloatingCorner.BottomLeft) {
-                width * 0.72f
-            } else {
-                width * 0.28f
-            }
-            val down = if (corner == FloatingCorner.TopLeft || corner == FloatingCorner.TopRight) {
-                height * 0.72f
-            } else {
-                height * 0.28f
-            }
-            val x = if (corner == FloatingCorner.TopLeft || corner == FloatingCorner.BottomLeft) inset else right
-            val y = if (corner == FloatingCorner.TopLeft || corner == FloatingCorner.TopRight) inset else bottom
-            canvas.drawLine(x, y, along, y, stroke)
-            canvas.drawLine(x, y, x, down, stroke)
+        owner: OverlayComposeOwner,
+        content: @Composable () -> Unit,
+    ): ComposeView {
+        return ComposeView(context).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            setContent(content)
+            visibility = View.GONE
         }
     }
 
@@ -634,5 +697,35 @@ object FloatingPlayerWindow {
         val metrics = DisplayMetrics()
         windowManager.defaultDisplay.getRealMetrics(metrics)
         return metrics.widthPixels to metrics.heightPixels
+    }
+
+    private class OverlayComposeOwner :
+        LifecycleOwner,
+        SavedStateRegistryOwner,
+        ViewModelStoreOwner {
+        private val registry = LifecycleRegistry(this)
+        private val savedStateController = SavedStateRegistryController.create(this)
+        private val models = ViewModelStore()
+
+        override val lifecycle: Lifecycle
+            get() = registry
+
+        override val savedStateRegistry: SavedStateRegistry
+            get() = savedStateController.savedStateRegistry
+
+        override val viewModelStore: ViewModelStore
+            get() = models
+
+        fun start() {
+            savedStateController.performAttach()
+            savedStateController.performRestore(null)
+            registry.currentState = Lifecycle.State.RESUMED
+        }
+
+        fun stop() {
+            if (registry.currentState == Lifecycle.State.DESTROYED) return
+            registry.currentState = Lifecycle.State.DESTROYED
+            models.clear()
+        }
     }
 }
